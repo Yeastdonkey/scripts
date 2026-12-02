@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# camloop — record a fresh webcam clip and build a seamless looping video for OBS.
+# Usage: camloop [/dev/videoN]
+set -euo pipefail
+
+# --- Settings ---
+OUT="$HOME/Videos/Looped video.mp4"
+LEN=12        # seconds to record
+TRIM=1        # seconds cut from each end
+F=0.5         # crossfade length at the loop point
+LOOPS=50      # how many times to repeat the clip
+SIZE=1920x1080
+FPS=30
+
+# --- Find the C920 (or use the device given as an argument) ---
+CAM="${1:-$(v4l2-ctl --list-devices 2>/dev/null | awk '/C920/{getline; print $1; exit}')}"
+if [[ -z "$CAM" ]]; then
+  echo "Couldn't find the C920. Pass the device, e.g.: camloop /dev/video0" >&2
+  exit 1
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+KEEP=$(awk "BEGIN{print $LEN-2*$TRIM}")
+OFFSET=$(awk "BEGIN{print $KEEP-2*$F}")
+END=$(awk "BEGIN{print $LEN-$TRIM}")
+
+echo "Recording ${LEN}s from $CAM — get in position..."
+for i in 3 2 1; do echo "  $i"; sleep 1; done
+echo "  Recording!"
+
+ffmpeg -hide_banner -loglevel error -stats -y \
+  -f v4l2 -input_format mjpeg -video_size "$SIZE" -framerate "$FPS" \
+  -i "$CAM" -t "$LEN" -an -c:v libx264 -crf 18 -preset veryfast "$tmp/raw.mp4"
+
+echo "Trimming and blending the loop point..."
+ffmpeg -hide_banner -loglevel error -y -i "$tmp/raw.mp4" -filter_complex \
+"[0:v]trim=start=$TRIM:end=$END,setpts=PTS-STARTPTS,split[a][b];\
+[a]trim=start=$F,setpts=PTS-STARTPTS[main];\
+[b]trim=end=$F,setpts=PTS-STARTPTS[head];\
+[main][head]xfade=transition=fade:duration=$F:offset=$OFFSET,format=yuv420p[v]" \
+  -map "[v]" -an -c:v libx264 -crf 18 -preset veryfast "$tmp/blended.mp4"
+
+echo "Repeating ${LOOPS}x..."
+ffmpeg -hide_banner -loglevel error -y -stream_loop $((LOOPS-1)) \
+  -i "$tmp/blended.mp4" -c copy "$tmp/looped.mp4"
+
+# Replace the old file in one step so OBS never reads a half-written video
+mv -f "$tmp/looped.mp4" "$OUT"
+echo "Done: $OUT"
