@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# winboot - boot Windows once on next restart (via UEFI BootNext), then return to normal boot order
+set -euo pipefail
+
+num=$(efibootmgr | awk '/Windows Boot Manager/ {sub(/^Boot/,"",$1); sub(/\*$/,"",$1); print $1; exit}')
+[[ -n ${num:-} ]] || { echo "winboot: no 'Windows Boot Manager' entry in efibootmgr" >&2; exit 1; }
+
+sudo efibootmgr --bootnext "$num" >/dev/null
+echo "Next boot: Windows (Boot$num). Rebooting..."
+systemctl reboot
